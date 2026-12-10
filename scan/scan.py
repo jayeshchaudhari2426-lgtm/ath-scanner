@@ -123,8 +123,6 @@ def analyse(sym, name, industry, df, asof, last_week_mon):
         for d in recent[recent].index:
             pats.append(dict(date=d.strftime("%Y-%m-%d"), tf=tf, kind=kind,
                              low=round(src.loc[d].Low, 2), high=round(src.loc[d].High, 2)))
-    if not pats:
-        return None
 
     vol50 = df.Volume.rolling(50).mean().shift()
     ath = df.High.iloc[:-D_LOOKBACK].max()
@@ -151,7 +149,7 @@ def analyse(sym, name, industry, df, asof, last_week_mon):
                   closepos=round(float((r.Close - r.Low) / (r.High - r.Low)), 2) if r.High > r.Low else 1.0,
                   low=round(r.Low, 2))
 
-    sig, reason, status, conf = "No setup", "", "—", "—"
+    sig, reason, status, conf = "No setup", "No recent hammer or shooting star." if not pats else "", "—", "—"
     entry = stop = target = risk = None
     if valid:
         stop = round(min(p["low"] for p in valid) * 0.995, 2)
@@ -254,16 +252,22 @@ def main():
     print(f"As of {asof.date()}, last completed week starts {last_week_mon.date()}")
 
     stocks, scanned = [], 0
-    for t, df in px.items():
-        if len(df) < 300 or df.index[-1] < asof:
-            continue
-        scanned += 1
-        sym = t[:-3]
-        row = analyse(sym, meta.loc[sym, "Company Name"], meta.loc[sym].get("Industry", ""), df, asof, last_week_mon)
-        if row:
-            stocks.append(row)
-    order = {"BUY": 0, "WAIT": 1, "Breakout (no hammer)": 2, "AVOID": 3, "Invalidated": 4, "No setup": 5}
-    stocks.sort(key=lambda x: (order[x["signal"]], -x["pct"]))
+    for sym in meta.index.unique():
+        df = px.get(sym + ".NS")
+        name, industry = meta.loc[sym, "Company Name"], meta.loc[sym].get("Industry", "")
+        if df is not None and len(df) >= 300 and df.index[-1] >= asof:
+            scanned += 1
+            stocks.append(analyse(sym, name, industry, df, asof, last_week_mon))
+        else:
+            reason = "No price data available." if df is None else "Insufficient history or stale prices; strategy not evaluated."
+            stocks.append(dict(sym=sym, name=name, industry=industry, close=None if df is None else round(float(df.Close.iloc[-1]), 2),
+                               ath=None, athDate=None, pct=None, turnover=None, patterns=[], breakout=None,
+                               signal="Data unavailable", status="—", conf="—", reason=reason,
+                               entry=None, stop=None, target=None, risk=None,
+                               daily=[] if df is None else bars(df.tail(300)),
+                               weekly=[] if df is None else bars(to_weekly(df).tail(260))))
+    order = {"BUY": 0, "WAIT": 1, "Breakout (no hammer)": 2, "AVOID": 3, "Invalidated": 4, "No setup": 5, "Data unavailable": 6}
+    stocks.sort(key=lambda x: (order[x["signal"]], -(x["pct"] if x["pct"] is not None else -float("inf"))))
 
     asof_s = asof.strftime("%Y-%m-%d")
     positions = json.loads(POSITIONS.read_text()) if POSITIONS.exists() else []
